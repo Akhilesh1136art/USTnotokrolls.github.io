@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>UST Not Ok Rolls</title>
+<style>
+  body { font-family: Arial, sans-serif; text-align: center; }
+  h1 { margin-top: 20px; }
+  #tabs { margin: 20px 0; }
+  #tabs button {
+    padding: 10px 20px;
+    margin: 0 5px;
+    border: none;
+    border-radius: 5px;
+    cursor: pointer;
+    background-color: white;
+    color: black;
+    font-weight: bold;
+  }
+  #tabs button.active {
+    background-color: #007bff;
+    color: white;
+  }
+  #editBtn {
+    margin: 20px 0;
+    background-color: #007bff;
+    border: none;
+    border-radius: 50%;
+    width: 50px;
+    height: 50px;
+    cursor: pointer;
+    color: white;
+    font-size: 24px;
+  }
+  table { border-collapse: collapse; margin: 0 auto; }
+  th, td { border: 1px solid #000; width: 80px; height: 30px; text-align: center; }
+  td[contenteditable="true"] { background-color: #ffffcc; }
+
+  /* Toast styles */
+  #toast {
+    visibility: hidden;
+    min-width: 200px;
+    margin-left: -100px;
+    background-color: #333;
+    color: white;
+    text-align: center;
+    border-radius: 5px;
+    padding: 10px;
+    position: fixed;
+    z-index: 1000;
+    left: 50%;
+    bottom: 30px;
+    font-size: 16px;
+  }
+  #toast.show {
+    visibility: visible;
+    animation: fadein 0.5s, fadeout 0.5s 2.5s;
+  }
+  @keyframes fadein { from { bottom: 0; opacity: 0; } to { bottom: 30px; opacity: 1; } }
+  @keyframes fadeout { from { bottom: 30px; opacity: 1; } to { bottom: 0; opacity: 0; } }
+</style>
+</head>
+<body>
+
+<h1>UST not ok rolls</h1>
+
+<div id="tabs">
+  <button data-sheet="section1" class="active">PLTCM WORK ROLLS</button>
+  <button data-sheet="section2">PLTCM IMR</button>
+  <button data-sheet="section3">CAL WORK ROLL</button>
+</div>
+
+<button id="editBtn">✏️</button>
+
+<table id="sheet"></table>
+
+<!-- Toast container -->
+<div id="toast"></div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.5.0/firebase-app.js";
+import { getDatabase, ref, set, onValue } from "https://www.gstatic.com/firebasejs/10.5.0/firebase-database.js";
+import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.5.0/firebase-analytics.js";
+
+// Firebase config
+const firebaseConfig = {
+  apiKey: "AIzaSyCLipDILjblyIA9Q2lIt3Q6akmw1JCKhmI",
+  authDomain: "ust-not-ok-rolls.firebaseapp.com",
+  databaseURL: "https://ust-not-ok-rolls-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "ust-not-ok-rolls",
+  storageBucket: "ust-not-ok-rolls.firebasestorage.app",
+  messagingSenderId: "940349061627",
+  appId: "1:940349061627:web:ce7c5938a897a50a8d735e",
+  measurementId: "G-W0KN7PYKY6"
+};
+
+// Initialize Firebase
+const app = initializeApp(firebaseConfig);
+const analytics = getAnalytics(app);
+const db = getDatabase(app);
+
+const rows = 50;
+const cols = 50;
+const table = document.getElementById("sheet");
+let activeSheet = "section1";
+let editingEnabled = false;
+let username = "";
+
+// Column letter helper
+function colLetter(n) {
+  let s = "";
+  while(n >= 0){
+    s = String.fromCharCode(n % 26 + 65) + s;
+    n = Math.floor(n / 26) - 1;
+  }
+  return s;
+}
+
+// Request notification permission
+if ("Notification" in window && Notification.permission !== "granted") {
+  Notification.requestPermission();
+}
+
+// Show toast
+function showToast(message){
+  const toast = document.getElementById("toast");
+  toast.innerText = message;
+  toast.className = "show";
+  setTimeout(()=>{ toast.className = toast.className.replace("show",""); }, 3000);
+}
+
+// Render table
+function renderTable(){
+  table.innerHTML = "";
+
+  // Header row
+  const headerRow = document.createElement("tr");
+  headerRow.appendChild(document.createElement("th"));
+  for(let c=0;c<cols;c++){
+    const th = document.createElement("th");
+    th.innerText = colLetter(c);
+    headerRow.appendChild(th);
+  }
+  table.appendChild(headerRow);
+
+  // Rows
+  for(let r=0;r<rows;r++){
+    const tr = document.createElement("tr");
+    const rowHeader = document.createElement("th");
+    rowHeader.innerText = r+1;
+    tr.appendChild(rowHeader);
+
+    for(let c=0;c<cols;c++){
+      const td = document.createElement("td");
+      td.dataset.row = r;
+      td.dataset.col = c;
+      td.dataset.address = `${colLetter(c)}${r+1}`;
+      td.contentEditable = editingEnabled;
+      td.addEventListener("input", saveCell);
+      tr.appendChild(td);
+    }
+    table.appendChild(tr);
+  }
+
+  // Listen for changes
+  const sheetRef = ref(db, `sheets/${activeSheet}`);
+  onValue(sheetRef, snapshot=>{
+    const data = snapshot.val();
+    if(!data) return;
+
+    Object.keys(data).forEach(key=>{
+      const [r,c] = key.split("_");
+      const td = table.rows[parseInt(r)+1].cells[parseInt(c)+1];
+      if(td){
+        if(td.innerText !== data[key].value){
+          td.innerText = data[key].value;
+
+          // Notify other users
+          if(!editingEnabled && data[key].user !== username){
+            showNotification(td.dataset.address, data[key].value, data[key].user);
+          }
+        }
+      }
+    });
+  });
+}
+
+// Save cell with username
+function saveCell(e){
+  if(!editingEnabled || !username) return;
+  const td = e.target;
+  const r = td.dataset.row;
+  const c = td.dataset.col;
+  const value = td.innerText;
+  const cellRef = ref(db, `sheets/${activeSheet}/${r}_${c}`);
+  set(cellRef, { value: value, user: username })
+    .then(()=>{ showToast(`Cell ${td.dataset.address} saved!`); })
+    .catch(err=>console.error(err));
+}
+
+// Show browser notification
+function showNotification(address, value, user){
+  if ("Notification" in window && Notification.permission === "granted") {
+    new Notification("Sheet Updated", {
+      body: `${user} changed cell ${address} to "${value}"`,
+      icon: "https://img.icons8.com/color/48/000000/excel.png"
+    });
+  }
+}
+
+// Tabs click
+document.querySelectorAll("#tabs button").forEach(btn=>{
+  btn.addEventListener("click",()=>{
+    activeSheet = btn.dataset.sheet;
+    editingEnabled = false;
+    document.querySelectorAll("#tabs button").forEach(b=>b.classList.remove("active"));
+    btn.classList.add("active");
+    renderTable();
+  });
+});
+
+// Edit button click
+document.getElementById("editBtn").addEventListener("click", ()=>{
+  if(!editingEnabled){
+    username = prompt("Enter your name for this editing session:");
+    if(!username) return alert("You must enter a name to edit!");
+  }
+  editingEnabled = !editingEnabled;
+  renderTable();
+});
+
+// Initial render
+renderTable();
+</script>
+
+</body>
+</html>
